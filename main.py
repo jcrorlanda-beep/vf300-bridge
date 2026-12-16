@@ -31,7 +31,7 @@ import updater
 import adminlock
 
 APP_TITLE = "VF300 Attendance Viewer"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 PALETTE = {
     "Dark": dict(bg="#2b2b2b", fg="#e8e8e8", alt="#323232", head_bg="#1f1f1f", head_fg="#ffffff",
@@ -190,6 +190,7 @@ class App(ctk.CTk):
         self.sync_interval_var = tk.StringVar(value=str(self.settings.sync_interval_minutes))
         self.auto_sync_var = tk.BooleanVar(value=self.settings.auto_sync_enabled)
         self.sync_offset_var = tk.StringVar(value=str(self.settings.sync_offset_minutes))
+        self.history_days_var = tk.StringVar(value=str(self.settings.history_days))
         self.close_to_tray_var = tk.BooleanVar(value=self.settings.close_to_tray)
         self.startup_var = tk.BooleanVar(value=traymod.is_startup_enabled())
         self.auto_update_var = tk.BooleanVar(value=self.settings.auto_update)
@@ -227,6 +228,11 @@ class App(ctk.CTk):
             tab, text="Auto-Sync on Schedule", variable=self.auto_sync_var,
             command=self.on_toggle_auto_sync,
         )
+        hist = ctk.CTkFrame(tab, fg_color="transparent")
+        hist.grid(row=row, column=0, padx=6, pady=(0, 4), sticky="ew"); row += 1
+        hist.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(hist, text="Send punches from the last (days, 0 = all)", anchor="w").grid(row=0, column=0, sticky="w")
+        ctk.CTkEntry(hist, textvariable=self.history_days_var, width=60, height=28).grid(row=0, column=1, sticky="e")
         self.auto_sync_switch.grid(row=row, column=0, padx=6, pady=(4, 2), sticky="w"); row += 1
 
         self.close_to_tray_check = ctk.CTkCheckBox(
@@ -553,6 +559,7 @@ class App(ctk.CTk):
             auto_sync_enabled=self.auto_sync_var.get(),
             sync_interval_minutes=self.sync_interval_var.get(),
             sync_offset_minutes=self.sync_offset_var.get(),
+            history_days=self.history_days_var.get(),
             close_to_tray=self.close_to_tray_var.get(),
             auto_update=self.auto_update_var.get(),
         ).validate()

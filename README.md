@@ -8,6 +8,8 @@ Because standard VF300 firmware does not include ADMS / Cloud Server push, this 
 
 The app is **strictly read-only** on the terminal: it never clears logs, deletes users, or modifies the VF300.
 
+**Recent punches only (v1.5):** the terminal always sends its whole log, but the bridge uploads only punches from the last **30 days** (Cloud Sync tab, "Send punches from the last (days, 0 = all)"); older ones are already on the site from the timesheet files. It also rests 1 second between batches so the site's disk keeps up. To send the full history on purpose, set 0, press Reset Queue, then Sync Now.
+
 **Admin lock (v1.4):** the window opens on a basic dashboard (terminal, last sync, punches waiting, Sync now). **Admin login** asks for the admin PIN; the first time, it creates one. Unlocked, the full window shows settings, the punch table and exports; it locks again after 5 minutes without use, on **Lock**, or when closed to the tray. Quitting needs the PIN. The PIN is kept as a salted hash in `config.json`; if it is forgotten, close the app, delete `admin_pin_hash` from `config.json` and set a new one.
 
 **Updates (v1.3):** with **Install updates automatically** ticked (Cloud Sync tab), the Windows app checks this repository's latest release a minute after it starts and every 6 hours. When the terminal is idle it downloads the new `VF300Attendance.exe`, checks it against the release's SHA-256, swaps it in (keeping the old one as `VF300Attendance.old.exe`) and restarts in the tray. **Check for updates** does the same on demand, asking first. To publish a version: set `APP_VERSION` in `main.py`, commit, then push a tag `vX.Y.Z`.

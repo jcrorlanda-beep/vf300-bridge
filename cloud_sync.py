@@ -7,9 +7,10 @@ import socket
 import sqlite3
 import ssl
 import urllib.error
+import time
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -200,6 +201,14 @@ class SyncStore:
             rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
+    def skip_older_than(self, cutoff_day: str) -> int:
+        """Mark queued punches dated before cutoff_day (YYYY-MM-DD) as done without sending them: the site already has the
+        terminal's old history from the timesheet files. Reset Queue brings them back."""
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE sync_records SET synced = 2, synced_at = NULL WHERE synced = 0 AND date < ?",
+                               [cutoff_day])  # 2 = skipped as old: not pending, not counted as sent
+            return cur.rowcount or 0
+
     def mark_synced(self, record_ids: list[str], synced_at: Optional[str] = None) -> int:
         if not record_ids:
             return 0
@@ -344,7 +353,11 @@ class CloudSyncEngine:
 
     def __init__(self, settings: AppSettings, store: Optional[SyncStore] = None,
                  client_factory: Callable = make_client,
-                 http_post: HttpPostFn = post_json):
+                 http_post: HttpPostFn = post_json,
+                 sleep: Callable[[float], None] = time.sleep,
+                 today: Callable[[], date] = date.today):
+        self.sleep = sleep
+        self.today = today
         self.settings = settings.validate()
         if not self.settings.webhook_url:
             raise SyncError("Webhook URL is empty. Enter your online webapp endpoint URL first.")
@@ -391,7 +404,13 @@ class CloudSyncEngine:
                 raise
             say(f"VF300 unreachable ({exc}); flushing previously queued punches...")
 
-        # 2. Push pending batches from SQLite to the online webapp
+        # 2. Push pending batches from SQLite to the online webapp: only the last history_days (the terminal always sends its
+        #    whole log; older punches are already on the site)
+        if self.settings.history_days:
+            cutoff = (self.today() - timedelta(days=self.settings.history_days)).isoformat()
+            skipped = self.store.skip_older_than(cutoff)
+            if skipped:
+                say(f"Skipped {skipped:,} punch(es) older than {cutoff} (already on the site).")
         pending = self.store.get_pending()
         if not pending:
             msg = f"Up to date — 0 new punches ({fetched_count:,} on device)."
@@ -414,6 +433,8 @@ class CloudSyncEngine:
 
         try:
             for idx, batch in enumerate(batches, start=1):
+                if idx > 1 and self.settings.batch_pause_seconds:
+                    self.sleep(self.settings.batch_pause_seconds)
                 say(f"Pushing batch {idx}/{len(batches)} ({len(batch)} punches) to webapp...")
                 payload = build_payload(
                     "attendance.batch", self.settings, info, batch, idx, len(batches)

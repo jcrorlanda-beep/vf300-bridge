@@ -37,6 +37,8 @@ class AppSettings:
     auto_update: bool = True
     admin_pin_hash: str = ""       # set from the window; empty until an admin creates a PIN       # install new versions from the public GitHub releases by itself, when idle     # closing the window keeps the app (and Auto-Sync) running in the tray
     batch_size: int = 200
+    history_days: int = 30          # send only punches from the last N days (older ones are already on the site); 0 = all
+    batch_pause_seconds: float = 1.0  # rest between batches so the site's disk keeps up
 
     def validate(self) -> "AppSettings":
         """Return a normalised copy or raise ValueError with a readable message."""
@@ -101,6 +103,19 @@ class AppSettings:
             batch_size = int(self.batch_size)
         except (TypeError, ValueError):
             raise ValueError("Batch size must be a whole number") from None
+        try:
+            history_days = int(self.history_days)
+        except (TypeError, ValueError):
+            raise ValueError("History days must be a whole number") from None
+        if not 0 <= history_days <= 3650:
+            raise ValueError("History days must be between 0 (all) and 3650")
+        try:
+            batch_pause = float(self.batch_pause_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("Batch pause must be a number of seconds") from None
+        if not 0 <= batch_pause <= 30:
+            raise ValueError("Batch pause must be between 0 and 30 seconds")
+
         if not 1 <= batch_size <= 2000:
             raise ValueError("Batch size must be between 1 and 2000")
 
@@ -129,6 +144,8 @@ class AppSettings:
             auto_update=bool(self.auto_update),
             admin_pin_hash=str(self.admin_pin_hash or ""),
             batch_size=batch_size,
+            history_days=history_days,
+            batch_pause_seconds=batch_pause,
         )
 
 

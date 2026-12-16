@@ -272,3 +272,35 @@ def test_sync_agent_cli_modes(tmp_path, capsys):
     save_settings(AppSettings(webhook_url=""), empty_cfg)
     assert run_agent(["--config", str(empty_cfg), "--once"],
                      client_factory=mock_factory, http_post=fake_post) == 1
+
+
+def test_first_sync_sends_only_recent_punches_with_pauses(tmp_path):
+    from datetime import date
+    from functools import partial
+    from cloud_sync import CloudSyncEngine, SyncStore
+    from config import AppSettings
+    from zk_client import MockVF300Client
+
+    sent, naps = [], []
+    def post(url, payload, token, timeout):
+        sent.append(payload)
+        return 200, '{"ok":true}'
+    s = AppSettings(ip="10.0.0.5", mock_mode=True, webhook_url="https://app.example/hook", api_token="t",
+                    batch_size=20, history_days=5)
+    store = SyncStore(tmp_path / "q.db")
+    engine = CloudSyncEngine(s, store=store, client_factory=partial(MockVF300Client, delay=0), http_post=post,
+                             sleep=naps.append, today=lambda: date(2026, 12, 16))
+    res = engine.sync_once()
+    days = {r["date"] for p in sent for r in p["records"]}
+    assert days and min(days) >= "2026-12-11"
+    assert res.pushed == sum(len(p["records"]) for p in sent)
+    assert len(naps) == len(sent) - 1 and all(n == 1.0 for n in naps)
+    stats = store.get_stats()
+    assert stats.pending_count == 0 and stats.synced_count == res.pushed < stats.total_tracked
+
+    # 0 = all: Reset Queue then everything goes
+    store.reset_all_to_pending()
+    sent.clear()
+    CloudSyncEngine(AppSettings(**{**s.__dict__, "history_days": 0}), store=store,
+                    client_factory=partial(MockVF300Client, delay=0), http_post=post, sleep=lambda _s: None).sync_once()
+    assert sum(len(p["records"]) for p in sent) == stats.total_tracked
