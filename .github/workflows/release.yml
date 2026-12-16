@@ -1,0 +1,36 @@
+# Push a tag vX.Y.Z (the same as APP_VERSION in main.py) to build VF300Attendance.exe on Windows and publish it as
+# a release. Installed bridges with "Install updates automatically" ticked pick it up within 6 hours.
+name: release
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: Tag matches APP_VERSION
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('main.py').read()).group(1))")
+          test "v$v" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} does not match APP_VERSION $v"; exit 1; }
+      - run: python build.py --clean
+      - name: Checksum
+        shell: bash
+        run: cd dist && sha256sum VF300Attendance.exe > VF300Attendance.exe.sha256 && cat VF300Attendance.exe.sha256
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" dist/VF300Attendance.exe dist/VF300Attendance.exe.sha256 --title "VF300 Attendance ${GITHUB_REF_NAME}" --notes "Windows build. Download VF300Attendance.exe; installed copies update themselves."

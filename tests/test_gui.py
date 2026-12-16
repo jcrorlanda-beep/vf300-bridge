@@ -1,0 +1,189 @@
+"""GUI smoke tests using the mock device (requires a display; skipped otherwise)."""
+import time
+from functools import partial
+
+import pandas as pd
+import pytest
+
+from zk_client import MockVF300Client
+
+tk = pytest.importorskip("tkinter")
+
+
+@pytest.fixture
+def app(tmp_path):
+    posts = []
+    def fake_post(url, payload, token, timeout):
+        posts.append((url, payload, token))
+        return 200, '{"ok":true}'
+
+    try:
+        import main
+        a = main.App(settings_path=tmp_path / "config.json", force_mock=True,
+                     client_factory=partial(MockVF300Client, delay=0),
+                     http_post=fake_post, tray_factory=None, update_check=None)
+        a._test_posts = posts
+    except tk.TclError as exc:  # no display available
+        pytest.skip(f"No display: {exc}")
+    a.withdraw()
+    yield a
+    a.destroy()
+
+
+def pump_until(app, cond, timeout=45):  # the Windows build machine can be slow
+    end = time.time() + timeout
+    while time.time() < end:
+        app.update()
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_test_connection_shows_device_info(app):
+    app.on_test_connection()
+    assert pump_until(app, lambda: not app.busy and "MOCK-VF300-0001" in app.info_box.get("1.0", "end"))
+    assert "Total Users: 8" in app.info_box.get("1.0", "end")
+    assert "Connection OK" in app.status_label.cget("text")
+
+
+def test_fetch_renders_table_and_summary(app):
+    app.on_fetch_logs()
+    assert pump_until(app, lambda: not app.busy and app.all_records)
+    rows = app.tree.get_children()
+    assert len(rows) == len(app.all_records) > 0
+    values = app.tree.item(rows[0], "values")
+    assert len(values) == 6 and values[4] in ("Check-In", "Check-Out", "Break-Out", "Break-In",
+                                              "Overtime-In", "Overtime-Out")
+    assert "Unique employees: 9" in app.summary_label.cget("text")
+
+
+def test_filters_and_export(app, tmp_path):
+    app.on_fetch_logs()
+    assert pump_until(app, lambda: not app.busy and app.all_records)
+    app.search_var.set("alice")
+    assert app.apply_filters()
+    assert app.filtered and all(r.name == "Alice Johnson" for r in app.filtered)
+    assert len(app.tree.get_children()) == len(app.filtered)
+    assert "Unique employees: 1" in app.summary_label.cget("text")
+
+    day = app.filtered[0].date_str
+    app.start_var.set(day)
+    app.end_var.set(day)
+    assert app.apply_filters()
+    assert {r.date_str for r in app.filtered} == {day}
+
+    app.start_var.set("bad-date")
+    assert not app.apply_filters()
+    assert "YYYY-MM-DD" in app.status_label.cget("text")
+    app.clear_filters()
+    assert len(app.filtered) == len(app.all_records)
+
+    app.sort_by("Employee Name")
+    names = [r.name.lower() for r in app.filtered]
+    assert names == sorted(names)
+
+    assert app.export_to(tmp_path / "a.xlsx", "xlsx")
+    assert app.export_to(tmp_path / "a.csv", "csv")
+    assert len(pd.read_excel(tmp_path / "a.xlsx")) == len(app.filtered)
+    assert len(pd.read_csv(tmp_path / "a.csv")) == len(app.filtered)
+
+
+def test_save_settings_and_validation(app, tmp_path):
+    app.ip_var.set("10.1.2.3")
+    app.udp_var.set(True)
+    app.on_save_settings()
+    assert '"10.1.2.3"' in (tmp_path / "config.json").read_text()
+    app.port_var.set("abc")
+    app.on_save_settings()
+    assert "Port" in app.status_label.cget("text")
+
+
+def test_appearance_toggle(app):
+    app.on_appearance_change("Light")
+    app.update()
+    app.on_appearance_change("Dark")
+    app.update()
+
+
+def test_cloud_sync_tab_actions(app):
+    # Pre-configured with NCCC Reports URL out of the box
+    assert "reports.northeastcarcare.com/api/timesheets/vf300/webhook" in app.webhook_url_var.get()
+
+    # Enabling auto-sync without a URL blocks and turns switch back off
+    app.webhook_url_var.set("")
+    app.auto_sync_var.set(True)
+    app.on_toggle_auto_sync()
+    assert app.auto_sync_var.get() is False
+    assert "Webhook URL" in app.status_label.cget("text")
+
+    # Configure URL & Bearer token, test webhook, then sync
+    app.webhook_url_var.set("https://webapp.example.com/api/attendance")
+    app.api_token_var.set("bearer_secret_42")
+    app.on_test_webhook()
+    assert pump_until(app, lambda: not app.busy and len(app._test_posts) == 1)
+    assert "Webhook OK" in app.status_label.cget("text")
+    assert app._test_posts[0][1]["event"] == "webhook.test"
+
+    # Sync Now pulls from mock device, populates GUI table, and pushes batches
+    app.on_sync_now()
+    assert pump_until(app, lambda: not app.busy and app.all_records)
+    assert "Sync OK" in app.status_label.cget("text")
+    assert "Pending Queue: 0 punches" in app.sync_info_box.get("1.0", "end")
+    assert len(app.tree.get_children()) == len(app.all_records)
+
+    # Reset queue without modal prompt marks records pending again
+    app.on_reset_sync_queue(confirm=False)
+    assert f"Pending Queue: {len(app.all_records):,} punches" in app.sync_info_box.get("1.0", "end")
+
+
+def test_table_is_capped_so_the_window_does_not_freeze(app):
+    base = MockVF300Client(app.settings, delay=0).fetch_records().records
+    many = base * 40   # over 10,000 records, like a terminal with months of punches
+    app.MAX_TABLE_ROWS = 500
+    app.load_records(many)
+    assert len(app.tree.get_children()) == 500
+    assert len(app.filtered) == len(many), "filters and export still use every record"
+    assert "Table shows 500" in app.summary_label.cget("text")
+
+
+
+class FakeTray:
+    def __init__(self, title, post):
+        self.post, self.notes, self.stopped, self.title = post, [], False, title
+    def notify(self, text): self.notes.append(text)
+    def set_title(self, text): self.title = text
+    def stop(self): self.stopped = True
+
+
+def test_close_hides_to_tray_and_tray_menu_works(tmp_path):
+    import main
+    trays = []
+    try:
+        a = main.App(settings_path=tmp_path / "config.json", force_mock=True,
+                     client_factory=partial(MockVF300Client, delay=0),
+                     tray_factory=lambda t, post: trays.append(FakeTray(t, post)) or trays[-1], update_check=None)
+    except tk.TclError as exc:
+        pytest.skip(f"No display: {exc}")
+    try:
+        a._on_close()                                  # the window's X
+        a.update()
+        assert a.winfo_exists() and a.state() == "withdrawn", "closing hides it, the app keeps running"
+        assert len(trays[0].notes) == 1
+        trays[0].post("show"); pump_until(a, lambda: a.state() == "normal")
+        assert a.state() == "normal"
+        a.settings.close_to_tray = False
+        trays[0].post("quit"); pump_until(a, lambda: trays[0].stopped)
+        assert trays[0].stopped
+    finally:
+        try:
+            a.destroy()
+        except Exception:
+            pass
+
+
+def test_save_keeps_settings_not_on_screen(app):
+    app.settings.lock_keypad = True
+    app.settings.users_refresh_hours = 6
+    s = app.read_settings_from_ui()
+    assert s.lock_keypad is True and s.users_refresh_hours == 6
