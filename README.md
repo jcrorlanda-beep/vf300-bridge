@@ -8,6 +8,8 @@ Because standard VF300 firmware does not include ADMS / Cloud Server push, this 
 
 The app is **strictly read-only** on the terminal: it never clears logs, deletes users, or modifies the VF300.
 
+**Admin lock (v1.4):** the window opens on a basic dashboard (terminal, last sync, punches waiting, Sync now). **Admin login** asks for the admin PIN; the first time, it creates one. Unlocked, the full window shows settings, the punch table and exports; it locks again after 5 minutes without use, on **Lock**, or when closed to the tray. Quitting needs the PIN. The PIN is kept as a salted hash in `config.json`; if it is forgotten, close the app, delete `admin_pin_hash` from `config.json` and set a new one.
+
 **Updates (v1.3):** with **Install updates automatically** ticked (Cloud Sync tab), the Windows app checks this repository's latest release a minute after it starts and every 6 hours. When the terminal is idle it downloads the new `VF300Attendance.exe`, checks it against the release's SHA-256, swaps it in (keeping the old one as `VF300Attendance.old.exe`) and restarts in the tray. **Check for updates** does the same on demand, asking first. To publish a version: set `APP_VERSION` in `main.py`, commit, then push a tag `vX.Y.Z`.
 
 **Tray and start-up (v1.2, Dec 2026):** with **Keep running in the tray when closed** ticked, the window's X only hides it; Auto-Sync keeps running and the tray icon (right-click) has Open, Sync now and Quit. **Start with Windows** adds the app to this Windows user's start-up list, starting hidden in the tray. Auto-Sync runs on the clock: **Every** 15 at minute 5 runs at :05, :20, :35 and :50, clear of another reader at :40.

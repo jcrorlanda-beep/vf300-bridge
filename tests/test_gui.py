@@ -187,3 +187,25 @@ def test_save_keeps_settings_not_on_screen(app):
     app.settings.users_refresh_hours = 6
     s = app.read_settings_from_ui()
     assert s.lock_keypad is True and s.users_refresh_hours == 6
+
+
+def test_starts_locked_with_dashboard_and_pin_unlocks(app):
+    app.update()
+    assert not app.unlocked and app.dashboard.winfo_manager() == "grid"
+    assert app.sidebar.winfo_manager() == "" and app.main_frame.winfo_manager() == ""
+    assert "Waiting to send" in app.dash_box.get("1.0", "end")
+    assert app.on_admin_login(new_pin="2468")            # first time: creates the PIN
+    assert app.unlocked and app.sidebar.winfo_manager() == "grid"
+    app.lock()
+    assert not app.on_admin_login(pin="0000") and not app.unlocked
+    assert app.on_admin_login(pin="2468") and app.unlocked
+    import config
+    assert config.load_settings(app.settings_path).admin_pin_hash.startswith("pbkdf2_sha256$")
+
+
+def test_quit_needs_admin_when_pin_set(app):
+    app.on_admin_login(new_pin="2468")
+    app.lock()
+    app._ask_pin = lambda *a: None                        # cancel the PIN prompt
+    app.quit_app()
+    assert app.winfo_exists()

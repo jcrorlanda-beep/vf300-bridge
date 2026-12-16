@@ -28,9 +28,10 @@ from config import (AppSettings, default_config_path, default_sync_db_path,
 from zk_client import DeviceError, DeviceInfo, FetchResult, make_client
 import tray as traymod
 import updater
+import adminlock
 
 APP_TITLE = "VF300 Attendance Viewer"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 PALETTE = {
     "Dark": dict(bg="#2b2b2b", fg="#e8e8e8", alt="#323232", head_bg="#1f1f1f", head_fg="#ffffff",
@@ -77,10 +78,16 @@ class App(ctk.CTk):
         self._build_sidebar()
         self._build_main()
         self._build_statusbar()
+        self._build_dashboard()
         self._style_tree()
         self._update_summary()
         self._refresh_sync_status()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._unlocked = False
+        self._idle_job = None
+        self.bind_all("<Any-KeyPress>", self._touch, add="+")
+        self.bind_all("<Any-ButtonPress>", self._touch, add="+")
+        self.lock()
         self._poll_job = self.after(100, self._poll_queue)
         if self.settings.auto_sync_enabled and self.settings.webhook_url:
             self._schedule_auto_sync()
@@ -105,8 +112,13 @@ class App(ctk.CTk):
         sb.grid_rowconfigure(1, weight=1)
         self.sidebar = sb
 
-        ctk.CTkLabel(sb, text="VF300 Attendance", font=ctk.CTkFont(size=20, weight="bold")).grid(
-            row=0, column=0, padx=16, pady=(14, 4), sticky="w")
+        head = ctk.CTkFrame(sb, fg_color="transparent")
+        head.grid(row=0, column=0, padx=16, pady=(14, 4), sticky="ew")
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(head, text="VF300 Attendance", font=ctk.CTkFont(size=20, weight="bold")).grid(
+            row=0, column=0, sticky="w")
+        ctk.CTkButton(head, text="PIN", width=44, height=24, command=self.on_change_pin).grid(row=0, column=1, padx=(0, 4))
+        ctk.CTkButton(head, text="Lock", width=52, height=24, command=self.lock).grid(row=0, column=2)
 
         self.tabs = ctk.CTkTabview(sb, height=480)
         self.tabs.grid(row=1, column=0, padx=12, pady=(0, 6), sticky="nsew")
@@ -260,6 +272,7 @@ class App(ctk.CTk):
     def _build_main(self):
         main = ctk.CTkFrame(self, fg_color="transparent")
         main.grid(row=0, column=1, sticky="nsew", padx=12, pady=(12, 0))
+        self.main_frame = main
         main.grid_columnconfigure(0, weight=1)
         main.grid_rowconfigure(1, weight=1)
 
@@ -324,6 +337,142 @@ class App(ctk.CTk):
                                             command=lambda: self.on_export("csv"))
         self.export_csv_btn.grid(row=0, column=2, padx=(4, 0))
 
+    # ------------------------------------------------------------------ admin lock and dashboard
+    def _build_dashboard(self):
+        d = ctk.CTkFrame(self, corner_radius=0)
+        d.grid_columnconfigure(0, weight=1)
+        self.dashboard = d
+        ctk.CTkLabel(d, text="VF300 Attendance", font=ctk.CTkFont(size=24, weight="bold")).grid(
+            row=0, column=0, padx=24, pady=(24, 2), sticky="w")
+        ctk.CTkLabel(d, text=f"v{APP_VERSION} · sends punches from the terminal to NCCC Reports",
+                     text_color=("gray30", "gray70")).grid(row=1, column=0, padx=24, sticky="w")
+        self.dash_box = ctk.CTkTextbox(d, height=220, wrap="word", font=ctk.CTkFont(size=15))
+        self.dash_box.grid(row=2, column=0, padx=24, pady=16, sticky="nsew")
+        d.grid_rowconfigure(2, weight=1)
+        btns = ctk.CTkFrame(d, fg_color="transparent")
+        btns.grid(row=3, column=0, padx=24, pady=(0, 24), sticky="ew")
+        btns.grid_columnconfigure(0, weight=1)
+        self.dash_sync_btn = ctk.CTkButton(btns, text="Sync now", command=self._dash_sync,
+                                           fg_color="#2e8b57", hover_color="#246b43")
+        self.dash_sync_btn.grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(btns, text="Admin login", command=self.on_admin_login).grid(row=0, column=1, sticky="e")
+
+    def _refresh_dashboard(self):
+        if not hasattr(self, "dash_box"):
+            return
+        s = self.settings
+        stats = self.sync_store.get_stats()
+        auto = (f"ON, every {s.sync_interval_minutes} min at minute {s.sync_offset_minutes}"
+                if s.auto_sync_enabled and s.webhook_url else "OFF")
+        lines = [
+            f"Terminal:        {s.ip}:{s.port}" + ("   (simulated)" if s.mock_mode else ""),
+            f"Group / label:   {s.device_label}",
+            f"Site:            {'connected' if s.webhook_url and s.api_token else 'not set up (needs an admin)'}",
+            f"Auto-Sync:       {auto}",
+            f"Last sync:       {stats.last_sync_at}",
+            f"Last result:     {stats.last_message}",
+            f"Waiting to send: {stats.pending_count:,} punch(es)",
+            f"Sent so far:     {stats.synced_count:,}",
+        ]
+        self.dash_box.configure(state="normal")
+        self.dash_box.delete("1.0", "end")
+        self.dash_box.insert("1.0", "\n".join(lines))
+        self.dash_box.configure(state="disabled")
+
+    def _dash_sync(self):
+        if self.busy:
+            self.set_status("A sync is already running.")
+        elif not (self.settings.webhook_url and self.settings.api_token):
+            self.set_status("The bridge is not set up yet. An admin must log in first.", error=True)
+        else:
+            self.on_sync_now()
+
+    def lock(self):
+        self._unlocked = False
+        if self._idle_job:
+            self.after_cancel(self._idle_job)
+            self._idle_job = None
+        self.sidebar.grid_remove()
+        self.main_frame.grid_remove()
+        self.dashboard.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        self._refresh_dashboard()
+
+    def unlock(self):
+        self._unlocked = True
+        self.dashboard.grid_remove()
+        self.sidebar.grid()
+        self.main_frame.grid()
+        self._touch()
+
+    @property
+    def unlocked(self) -> bool:
+        return self._unlocked
+
+    def _touch(self, _event=None):
+        if not self._unlocked:
+            return
+        if self._idle_job:
+            self.after_cancel(self._idle_job)
+        self._idle_job = self.after(adminlock.IDLE_LOCK_MINUTES * 60_000, self._idle_lock)
+
+    def _idle_lock(self):
+        self._idle_job = None
+        self.lock()
+        self.set_status(f"Locked after {adminlock.IDLE_LOCK_MINUTES} minutes without use.")
+
+    def _ask_pin(self, title: str, prompt: str) -> Optional[str]:
+        dlg = ctk.CTkInputDialog(title=title, text=prompt)
+        try:
+            dlg._entry.configure(show="*")
+        except Exception:
+            pass
+        return dlg.get_input()
+
+    def _save_pin_hash(self, value: str):
+        self.settings.admin_pin_hash = value
+        save_settings(self.settings, self.settings_path)
+
+    def on_admin_login(self, pin: Optional[str] = None, new_pin: Optional[str] = None) -> bool:
+        if not self.settings.admin_pin_hash:
+            first = new_pin if new_pin is not None else self._ask_pin(
+                "Create admin PIN", f"No admin PIN yet. Choose one (at least {adminlock.MIN_LEN} characters):")
+            if first is None:
+                return False
+            again = new_pin if new_pin is not None else self._ask_pin("Create admin PIN", "Type the PIN again:")
+            if first != again:
+                self.set_status("The two PINs did not match; nothing was saved.", error=True)
+                return False
+            try:
+                self._save_pin_hash(adminlock.hash_pin(first))
+            except (ValueError, OSError) as exc:
+                self.set_status(f"Could not set the PIN: {exc}", error=True)
+                return False
+            self.unlock()
+            self.set_status("Admin PIN created. The window locks after 5 minutes without use, or with Lock.")
+            return True
+        entered = pin if pin is not None else self._ask_pin("Admin login", "Admin PIN:")
+        if entered is None:
+            return False
+        if not adminlock.check_pin(entered, self.settings.admin_pin_hash):
+            self.set_status("Wrong PIN.", error=True)
+            return False
+        self.unlock()
+        self.set_status("Admin unlocked.")
+        return True
+
+    def on_change_pin(self):
+        new = self._ask_pin("Change admin PIN", f"New PIN (at least {adminlock.MIN_LEN} characters):")
+        if new is None:
+            return
+        if new != self._ask_pin("Change admin PIN", "Type the new PIN again:"):
+            self.set_status("The two PINs did not match; the PIN was not changed.", error=True)
+            return
+        try:
+            self._save_pin_hash(adminlock.hash_pin(new))
+            self.set_status("Admin PIN changed.")
+        except (ValueError, OSError) as exc:
+            self.set_status(f"Could not change the PIN: {exc}", error=True)
+
     def _build_statusbar(self):
         bar = ctk.CTkFrame(self, height=30, corner_radius=0)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew")
@@ -370,6 +519,7 @@ class App(ctk.CTk):
         self.sync_info_box.configure(state="disabled")
 
     def _refresh_sync_status(self):
+        self._refresh_dashboard()
         stats = self.sync_store.get_stats()
         self._set_sync_info(stats.summary_lines(self.settings))
         if self.settings.auto_sync_enabled and self.settings.webhook_url:
@@ -771,6 +921,7 @@ class App(ctk.CTk):
     def _on_close(self):
         # With the tray on, closing only hides the window: Auto-Sync keeps running. Quit is in the tray menu.
         if self.tray and self.settings.close_to_tray:
+            self.lock()
             self.withdraw()
             if not self._told_tray:
                 self._told_tray = True
@@ -787,6 +938,9 @@ class App(ctk.CTk):
             pass
 
     def quit_app(self):
+        if self.settings.admin_pin_hash and not self._unlocked and not self.on_admin_login():
+            self.set_status("Only an admin can quit the bridge.")
+            return
         if self.busy and not messagebox.askyesno(
                 APP_TITLE, "A device transfer is in progress. Quit anyway?", parent=self):
             return

@@ -34,7 +34,8 @@ class AppSettings:
     sync_interval_minutes: int = 15
     sync_offset_minutes: int = 5   # runs on the clock: every 15 at offset 5 -> :05 :20 :35 :50 (keeps clear of other readers at :40)
     close_to_tray: bool = True
-    auto_update: bool = True       # install new versions from the public GitHub releases by itself, when idle     # closing the window keeps the app (and Auto-Sync) running in the tray
+    auto_update: bool = True
+    admin_pin_hash: str = ""       # set from the window; empty until an admin creates a PIN       # install new versions from the public GitHub releases by itself, when idle     # closing the window keeps the app (and Auto-Sync) running in the tray
     batch_size: int = 200
 
     def validate(self) -> "AppSettings":
@@ -126,6 +127,7 @@ class AppSettings:
             sync_offset_minutes=sync_offset,
             close_to_tray=bool(self.close_to_tray),
             auto_update=bool(self.auto_update),
+            admin_pin_hash=str(self.admin_pin_hash or ""),
             batch_size=batch_size,
         )
 
