@@ -1,7 +1,7 @@
 """Admin PIN for the bridge window. Locked, the window shows only a status dashboard; settings, the punch table,
 exports and the queue reset need the PIN. The PIN is stored as a salted PBKDF2 hash in config.json. It guards the
 window only: anyone who can open config.json can read the settings there, so keep the PC's Windows login private.
-Forgotten PIN: close the app, delete "admin_pin_hash" from config.json, and set a new one."""
+Forgotten PIN: "Forgot PIN" takes a Bearer token the site accepts (only a site admin can make one) and sets a new PIN."""
 from __future__ import annotations
 
 import hashlib

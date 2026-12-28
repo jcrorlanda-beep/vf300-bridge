@@ -275,7 +275,7 @@ def test_sync_agent_cli_modes(tmp_path, capsys):
 
 
 def test_first_sync_sends_only_recent_punches_with_pauses(tmp_path):
-    from datetime import date
+    from datetime import date, timedelta
     from functools import partial
     from cloud_sync import CloudSyncEngine, SyncStore
     from config import AppSettings
@@ -289,10 +289,10 @@ def test_first_sync_sends_only_recent_punches_with_pauses(tmp_path):
                     batch_size=20, history_days=5)
     store = SyncStore(tmp_path / "q.db")
     engine = CloudSyncEngine(s, store=store, client_factory=partial(MockVF300Client, delay=0), http_post=post,
-                             sleep=naps.append, today=lambda: date(2026, 12, 16))
+                             sleep=naps.append, today=date.today)   # the mock's punches end today
     res = engine.sync_once()
     days = {r["date"] for p in sent for r in p["records"]}
-    assert days and min(days) >= "2026-12-11"
+    assert days and min(days) >= (date.today() - timedelta(days=5)).isoformat()
     assert res.pushed == sum(len(p["records"]) for p in sent)
     assert len(naps) == len(sent) - 1 and all(n == 1.0 for n in naps)
     stats = store.get_stats()

@@ -8,6 +8,7 @@ Run:  python main.py                 (desktop GUI, real device per config.json)
 from __future__ import annotations
 
 import argparse
+import json
 import queue
 import sys
 import threading
@@ -22,7 +23,7 @@ import customtkinter as ctk
 
 import records as rec
 from cloud_sync import (CloudSyncEngine, SyncError, SyncRunResult, SyncStore,
-                        post_json)
+                        build_payload, post_json)
 from config import (AppSettings, default_config_path, default_sync_db_path,
                     load_settings, save_settings)
 from zk_client import DeviceError, DeviceInfo, FetchResult, make_client
@@ -31,7 +32,7 @@ import updater
 import adminlock
 
 APP_TITLE = "VF300 Attendance Viewer"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 PALETTE = {
     "Dark": dict(bg="#2b2b2b", fg="#e8e8e8", alt="#323232", head_bg="#1f1f1f", head_fg="#ffffff",
@@ -361,7 +362,10 @@ class App(ctk.CTk):
         self.dash_sync_btn = ctk.CTkButton(btns, text="Sync now", command=self._dash_sync,
                                            fg_color="#2e8b57", hover_color="#246b43")
         self.dash_sync_btn.grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(btns, text="Admin login", command=self.on_admin_login).grid(row=0, column=1, sticky="e")
+        self.forgot_btn = ctk.CTkButton(btns, text="Forgot PIN", width=100, command=self.on_forgot_pin,
+                                        fg_color="transparent", border_width=1, text_color=("gray20", "gray85"))
+        self.forgot_btn.grid(row=0, column=1, padx=(0, 8), sticky="e")
+        ctk.CTkButton(btns, text="Admin login", command=self.on_admin_login).grid(row=0, column=2, sticky="e")
 
     def _refresh_dashboard(self):
         if not hasattr(self, "dash_box"):
@@ -384,6 +388,10 @@ class App(ctk.CTk):
         self.dash_box.delete("1.0", "end")
         self.dash_box.insert("1.0", "\n".join(lines))
         self.dash_box.configure(state="disabled")
+        if s.admin_pin_hash:
+            self.forgot_btn.grid()
+        else:
+            self.forgot_btn.grid_remove()
 
     def _dash_sync(self):
         if self.busy:
@@ -466,18 +474,66 @@ class App(ctk.CTk):
         self.set_status("Admin unlocked.")
         return True
 
-    def on_change_pin(self):
+    def on_forgot_pin(self, token: Optional[str] = None):
+        """Reset the PIN with a Bearer token the site accepts: only a site admin can make one (Settings, Timesheets:
+        VF-300 terminal). The address is the saved one and must be https, so the answer really comes from the site."""
+        if self.busy:
+            self.set_status("The bridge is busy. Try again when the sync is done.")
+            return
+        if not self.settings.webhook_url.lower().startswith("https://"):
+            self.set_status("The PIN cannot be reset here: the bridge has no https site address.", error=True)
+            return
+        if token is None:
+            token = self._ask_pin("Forgot PIN", (
+                "On NCCC Reports, sign in as an admin and open Settings, Timesheets: VF-300 terminal. "
+                "Press Generate Bearer token, copy it, and paste it here (Ctrl+V):"))
+        token = (token or "").strip()
+        if not token:
+            return
+
+        def job(s: AppSettings, p: Callable):
+            p("Checking the token with the site…")
+            payload = build_payload("webhook.test", s, self.sync_store.get_cached_device_info(s.ip), [])
+            _status, body = self.http_post(s.webhook_url, payload, token, max(s.timeout, 10))
+            try:
+                ok = json.loads(body).get("ok") is True
+            except (ValueError, AttributeError):
+                ok = False
+            if not ok:
+                raise SyncError("The site did not confirm the token; the PIN was not changed.")
+            return token
+
+        self._start_worker("pin_recovery", job)
+
+    def _on_recovery_ok(self, token: str):
+        """The site accepted the token: keep it (a new token replaces the old one there), then ask for a new PIN.
+        The old PIN stays until a new one is saved."""
+        self.api_token_var.set(token)
+        self.settings.api_token = token
+        try:
+            save_settings(self.settings, self.settings_path)
+        except (ValueError, OSError) as exc:
+            self.set_status(f"Could not save the token: {exc}", error=True)
+            return
+        if self.on_change_pin():
+            self.unlock()
+            self.set_status("New admin PIN saved. The window locks after 5 minutes without use, or with Lock.")
+
+    def on_change_pin(self) -> bool:
         new = self._ask_pin("Change admin PIN", f"New PIN (at least {adminlock.MIN_LEN} characters):")
         if new is None:
-            return
+            self.set_status("The PIN was not changed.")
+            return False
         if new != self._ask_pin("Change admin PIN", "Type the new PIN again:"):
             self.set_status("The two PINs did not match; the PIN was not changed.", error=True)
-            return
+            return False
         try:
             self._save_pin_hash(adminlock.hash_pin(new))
             self.set_status("Admin PIN changed.")
+            return True
         except (ValueError, OSError) as exc:
             self.set_status(f"Could not change the PIN: {exc}", error=True)
+            return False
 
     def _build_statusbar(self):
         bar = ctk.CTkFrame(self, height=30, corner_radius=0)
@@ -812,6 +868,8 @@ class App(ctk.CTk):
             elif op == "update_install":
                 self.set_status(f"Installing version {item[2].version}; restarting…")
                 self.after(500, self.destroy)
+            elif op == "pin_recovery":
+                self._on_recovery_ok(item[2])
             elif op == "test_webhook":
                 self._refresh_sync_status()
                 self.set_status(str(item[2]))

@@ -209,3 +209,58 @@ def test_quit_needs_admin_when_pin_set(app):
     app._ask_pin = lambda *a: None                        # cancel the PIN prompt
     app.quit_app()
     assert app.winfo_exists()
+
+
+def _locked_with_pin(app, reply):
+    app.webhook_url_var.set("https://app.example/hook")
+    app.api_token_var.set("old-token")
+    app.settings = app.read_settings_from_ui()
+    app.on_admin_login(pin="2468", new_pin="2468")        # creates the PIN, or logs in if it is there
+    app.lock()
+    app.http_post = reply
+
+
+def test_forgot_pin_with_accepted_token_sets_new_pin(app):
+    import config
+    seen = []
+    _locked_with_pin(app, lambda url, payload, token, timeout: seen.append((url, payload["event"], token)) or (200, '{"ok":true}'))
+    assert app.forgot_btn.winfo_manager() == "grid"
+    app._ask_pin = lambda *a: "1357"
+    app.on_forgot_pin(token=" new-token ")
+    assert not app.unlocked                               # nothing opens before the site answers
+    assert pump_until(app, lambda: app.unlocked)
+    assert seen == [("https://app.example/hook", "webhook.test", "new-token")]
+    app.lock()
+    assert not app.on_admin_login(pin="2468") and app.on_admin_login(pin="1357")
+    saved = config.load_settings(app.settings_path)
+    assert saved.api_token == "new-token" and app.api_token_var.get() == "new-token"
+
+
+def test_forgot_pin_refused_token_changes_nothing(app):
+    from cloud_sync import WebhookError
+    def refuse(*a):
+        raise WebhookError("Webhook authentication failed (HTTP 401).")
+    for reply in (refuse, lambda *a: (200, "<html>sign in</html>"), lambda *a: (200, "[]")):
+        _locked_with_pin(app, reply)
+        app._ask_pin = lambda *a: pytest.fail("must not ask for a new PIN")
+        app.on_forgot_pin(token="bad")
+        assert pump_until(app, lambda: not app.busy)
+        assert not app.unlocked and app.settings.api_token == "old-token"
+        assert app.on_admin_login(pin="2468")
+
+
+def test_forgot_pin_cancelled_keeps_old_pin_and_needs_https(app):
+    _locked_with_pin(app, lambda *a: (200, '{"ok":true}'))
+    app._ask_pin = lambda *a: None
+    app.on_forgot_pin(token="new-token")
+    assert pump_until(app, lambda: not app.busy)
+    assert not app.unlocked and app.on_admin_login(pin="2468")
+    app.lock()
+    app.settings.webhook_url = "http://app.example/hook"
+    app.on_forgot_pin(token="new-token")
+    assert not app.busy and not app.unlocked
+
+
+def test_forgot_pin_hidden_until_a_pin_exists(app):
+    app.update()
+    assert app.forgot_btn.winfo_manager() == ""
