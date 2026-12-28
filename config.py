@@ -36,6 +36,7 @@ class AppSettings:
     close_to_tray: bool = True
     auto_update: bool = True
     admin_pin_hash: str = ""       # set from the window; empty until an admin creates a PIN       # install new versions from the public GitHub releases by itself, when idle     # closing the window keeps the app (and Auto-Sync) running in the tray
+    pin_shared_hash: str = ""      # the admin_pin_hash whose PIN the site already has
     batch_size: int = 200
     history_days: int = 30          # send only punches from the last N days (older ones are already on the site); 0 = all
     batch_pause_seconds: float = 1.0  # rest between batches so the site's disk keeps up
@@ -143,6 +144,7 @@ class AppSettings:
             close_to_tray=bool(self.close_to_tray),
             auto_update=bool(self.auto_update),
             admin_pin_hash=str(self.admin_pin_hash or ""),
+            pin_shared_hash=str(self.pin_shared_hash or ""),
             batch_size=batch_size,
             history_days=history_days,
             batch_pause_seconds=batch_pause,

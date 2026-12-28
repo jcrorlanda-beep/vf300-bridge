@@ -32,7 +32,7 @@ import updater
 import adminlock
 
 APP_TITLE = "VF300 Attendance Viewer"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 
 PALETTE = {
     "Dark": dict(bg="#2b2b2b", fg="#e8e8e8", alt="#323232", head_bg="#1f1f1f", head_fg="#ffffff",
@@ -446,6 +446,25 @@ class App(ctk.CTk):
         self.settings.admin_pin_hash = value
         save_settings(self.settings, self.settings_path)
 
+    def _share_pin(self, pin: str):
+        """Send the PIN to the site (https and Bearer token), where only an admin can look it up. Sent once per PIN;
+        if it fails (offline, or an older site), the next login tries again. Runs beside a sync, not through the worker."""
+        s = self.settings
+        pin_hash = s.admin_pin_hash
+        if not (s.api_token and s.webhook_url.lower().startswith("https://")) or s.pin_shared_hash == pin_hash:
+            return
+        payload = {**build_payload("bridge.pin", s, self.sync_store.get_cached_device_info(s.ip), []), "pin": pin.strip()}
+
+        def run():
+            try:
+                _status, body = self.http_post(s.webhook_url, payload, s.api_token, max(s.timeout, 10))
+                if json.loads(body).get("event") == "bridge.pin":
+                    self._queue.put(("pin_shared", pin_hash))
+            except Exception:
+                pass                                       # not urgent: the next login sends it again
+
+        threading.Thread(target=run, name="vf300-share-pin", daemon=True).start()
+
     def on_admin_login(self, pin: Optional[str] = None, new_pin: Optional[str] = None) -> bool:
         if not self.settings.admin_pin_hash:
             first = new_pin if new_pin is not None else self._ask_pin(
@@ -461,6 +480,7 @@ class App(ctk.CTk):
             except (ValueError, OSError) as exc:
                 self.set_status(f"Could not set the PIN: {exc}", error=True)
                 return False
+            self._share_pin(first)
             self.unlock()
             self.set_status("Admin PIN created. The window locks after 5 minutes without use, or with Lock.")
             return True
@@ -470,6 +490,7 @@ class App(ctk.CTk):
         if not adminlock.check_pin(entered, self.settings.admin_pin_hash):
             self.set_status("Wrong PIN.", error=True)
             return False
+        self._share_pin(entered)
         self.unlock()
         self.set_status("Admin unlocked.")
         return True
@@ -529,6 +550,7 @@ class App(ctk.CTk):
             return False
         try:
             self._save_pin_hash(adminlock.hash_pin(new))
+            self._share_pin(new)
             self.set_status("Admin PIN changed.")
             return True
         except (ValueError, OSError) as exc:
@@ -839,6 +861,13 @@ class App(ctk.CTk):
                     self.on_sync_now()
             elif action == "quit":
                 self.quit_app()
+            return
+        if kind == "pin_shared":
+            self.settings.pin_shared_hash = item[1]
+            try:
+                save_settings(self.settings, self.settings_path)
+            except (ValueError, OSError):
+                pass
             return
         if kind == "progress":
             self.set_status(item[1])

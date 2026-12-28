@@ -229,7 +229,8 @@ def test_forgot_pin_with_accepted_token_sets_new_pin(app):
     app.on_forgot_pin(token=" new-token ")
     assert not app.unlocked                               # nothing opens before the site answers
     assert pump_until(app, lambda: app.unlocked)
-    assert seen == [("https://app.example/hook", "webhook.test", "new-token")]
+    assert seen[0] == ("https://app.example/hook", "webhook.test", "new-token")
+    assert pump_until(app, lambda: len(seen) == 2) and seen[1] == ("https://app.example/hook", "bridge.pin", "new-token")
     app.lock()
     assert not app.on_admin_login(pin="2468") and app.on_admin_login(pin="1357")
     saved = config.load_settings(app.settings_path)
@@ -264,3 +265,28 @@ def test_forgot_pin_cancelled_keeps_old_pin_and_needs_https(app):
 def test_forgot_pin_hidden_until_a_pin_exists(app):
     app.update()
     assert app.forgot_btn.winfo_manager() == ""
+
+
+def test_pin_is_sent_to_the_site_once_and_retried_after_a_failure(app):
+    import json as j
+    sent, answer = [], ['{"error":"Payload must include a records array."}']
+    def post(url, payload, token, timeout):
+        sent.append((payload["event"], payload.get("pin")))
+        return 200, answer[0]
+    app.http_post = post
+    app.on_admin_login(new_pin="2468")                    # no token yet: nothing is sent
+    app.settings.webhook_url, app.settings.api_token = "https://app.example/hook", "t"
+    app.on_admin_login(pin="0000")                        # a wrong PIN is never sent
+    app.update()
+    assert sent == [] and app.settings.pin_shared_hash == ""
+    app.on_admin_login(pin="2468")                        # an older site does not know the event
+    assert pump_until(app, lambda: len(sent) == 1)
+    app.update()
+    assert app.settings.pin_shared_hash == ""
+    answer[0] = j.dumps({"ok": True, "event": "bridge.pin"})
+    app.on_admin_login(pin="2468")
+    assert pump_until(app, lambda: app.settings.pin_shared_hash == app.settings.admin_pin_hash)
+    app.on_admin_login(pin="2468")                        # the site has it: not sent again
+    app.update()
+    assert sent == [("bridge.pin", "2468")] * 2
+    assert "2468" not in app.settings_path.read_text(encoding="utf-8").replace(app.settings.admin_pin_hash, "")
