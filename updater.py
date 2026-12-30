@@ -93,20 +93,45 @@ def download_verified(release: Release, dest: Path, fetch: Callable[[str], bytes
 
 
 def swap_script(exe: Path, new: Path, pid: int) -> str:
+    """Runs in a hidden console. Uses full paths to the Windows tools, and ping rather than timeout for waiting:
+    timeout stops at once when there is no keyboard input to read."""
     old = exe.with_name(exe.stem + ".old.exe")
     return "\r\n".join([
         "@echo off",
+        "setlocal",
+        'set "S=%SystemRoot%\\System32"',
+        "set N=0",
         ":wait",
-        f'tasklist /FI "PID eq {pid}" | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)',
+        f'"%S%\\tasklist.exe" /NH /FI "PID eq {pid}" | "%S%\\find.exe" "{pid}" >nul || goto closed',
+        "set /a N+=1",
+        f'if %N% geq 60 "%S%\\taskkill.exe" /F /PID {pid} >nul',
+        "if %N% geq 65 goto end",
+        '"%S%\\ping.exe" -n 2 127.0.0.1 >nul',
+        "goto wait",
+        ":closed",
+        "set N=0",
+        ":swap",
         f'if exist "{old}" del /f /q "{old}"',
-        f'move /y "{exe}" "{old}" >nul || goto fail',
-        f'move /y "{new}" "{exe}" >nul || (move /y "{old}" "{exe}" >nul & goto fail)',
+        f'move /y "{exe}" "{old}" >nul && goto place',
+        "set /a N+=1",
+        "if %N% geq 15 goto start",
+        '"%S%\\ping.exe" -n 2 127.0.0.1 >nul',
+        "goto swap",
+        ":place",
+        f'move /y "{new}" "{exe}" >nul || move /y "{old}" "{exe}" >nul',
+        ":start",
         f'start "" "{exe}" --minimized',
-        'del "%~f0" & exit /b 0',
-        ":fail",
-        f'start "" "{exe}" --minimized',
+        ":end",
         'del "%~f0"',
     ]) + "\r\n"
+
+
+def relaunch_env(env=None) -> dict:
+    """The environment for the swap script. A one-file PyInstaller app passes its unpacked folder on in _PYI_*
+    variables; without this the new exe would look for its files in the old one's folder, which is gone by then."""
+    out = {k: v for k, v in (os.environ if env is None else env).items() if not k.upper().startswith(("_PYI_", "_MEI"))}
+    out["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return out
 
 
 def install_and_relaunch(release: Release, fetch: Callable[[str], bytes] = _get) -> None:
@@ -119,8 +144,10 @@ def install_and_relaunch(release: Release, fetch: Callable[[str], bytes] = _get)
     fd, script = tempfile.mkstemp(prefix="vf300-update-", suffix=".cmd")
     with os.fdopen(fd, "w", encoding="ascii", errors="replace") as fh:
         fh.write(swap_script(exe, new, os.getpid()))
-    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen(["cmd.exe", "/c", script], creationflags=flags, close_fds=True)
+    # CREATE_NO_WINDOW gives the script a hidden console; with DETACHED_PROCESS it had none and never finished.
+    subprocess.Popen(["cmd.exe", "/c", script], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                     close_fds=True, env=relaunch_env(), cwd=str(exe.parent), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def check(current: str, fetch: Callable[[str], bytes] = _get) -> Optional[Release]:

@@ -32,7 +32,7 @@ import updater
 import adminlock
 
 APP_TITLE = "VF300 Attendance Viewer"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 
 PALETTE = {
     "Dark": dict(bg="#2b2b2b", fg="#e8e8e8", alt="#323232", head_bg="#1f1f1f", head_fg="#ffffff",

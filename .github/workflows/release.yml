@@ -24,6 +24,8 @@ jobs:
         run: |
           v=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('main.py').read()).group(1))")
           test "v$v" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} does not match APP_VERSION $v"; exit 1; }
+      - name: A built exe updates itself and restarts
+        run: python tests/e2e_update.py
       - run: python build.py --clean
       - name: Checksum
         shell: bash

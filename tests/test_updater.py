@@ -71,3 +71,14 @@ def test_install_refused_outside_windows_exe(monkeypatch):
     monkeypatch.setattr(updater, "supported", lambda: False)
     with pytest.raises(updater.UpdateError):
         updater.install_and_relaunch(updater.Release("9.9.9", "u", "s", 1))
+
+
+def test_swap_script_does_not_use_timeout_and_gives_up_waiting(tmp_path):
+    s = updater.swap_script(tmp_path / "A.exe", tmp_path / "A.new.exe", 1234)
+    assert "timeout" not in s and "ping.exe" in s and "taskkill.exe" in s
+    assert "%S%\\find.exe" in s
+
+
+def test_relaunch_env_drops_the_old_unpacked_folder():
+    env = updater.relaunch_env({"PATH": "x", "_PYI_APPLICATION_HOME_DIR": "old", "_MEIPASS2": "old"})
+    assert env == {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
